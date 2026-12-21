@@ -12,6 +12,8 @@
 # https://www.satimage.fr/software/en/smile/external_codes/file_paths.html
 # https://blog.sapegin.me/all/show-gui-dialog-from-shell/
 
+umask 077
+
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 SEND_DIALOG_TITLE="Send File - Zmodem"
@@ -19,7 +21,7 @@ RECEIVE_DIALOG_TITLE="Receive File - Zmodem"
 
 cancel_zmodem() {
 	# Send ZModem cancel
-	printf "\x18\x18\x18\x18\x18"
+	printf '\030\030\030\030\030'
 }
 
 alert() {
@@ -27,22 +29,28 @@ alert() {
 	title="${2:-$(basename "$0")}"
 	icon="${3:-caution}" # stop | note | caution
 
-	osascript <<-EOF 2>/dev/null
-		tell application "iTerm2"
-			activate
-			display dialog "$msg" buttons {"OK"} default button 1 with title "$title" with icon $icon
-			return -- Suppress result
-		end tell
-	EOF
+	# Pass untrusted paths as data, never as AppleScript source.
+	/usr/bin/osascript - "$msg" "$title" "$icon" <<'APPLESCRIPT' >/dev/null 2>&1
+on run argv
+    tell application "iTerm2"
+        activate
+        set dialogIcon to caution
+        if item 3 of argv is "note" then set dialogIcon to note
+        if item 3 of argv is "stop" then set dialogIcon to stop
+        display dialog (item 1 of argv) buttons {"OK"} default button 1 with title (item 2 of argv) with icon dialogIcon
+    end tell
+end run
+APPLESCRIPT
+	return 0
 }
 
 send_file() {
 	file_path="$(
-		osascript <<-EOF 2>/dev/null
+		/usr/bin/osascript <<-'EOF' 2>/dev/null
 			tell application "iTerm2"
 				activate
 				set filePath to (choose file with prompt "Select a file to send")
-				do shell script "echo " & (quoted form of POSIX path of filePath as Unicode text)
+				return POSIX path of filePath
 			end tell
 		EOF
 	)"
@@ -56,7 +64,7 @@ send_file() {
 		exit 0
 	fi
 
-	if sz "$file_path" -b -B 4096 -e -E 2>/dev/null ; then
+	if sz -b -B 4096 -e -E -- "$file_path" 2>/dev/null ; then
 		alert "File sent to remote: $file_path" "$SEND_DIALOG_TITLE" "note"
 
 		echo
@@ -72,11 +80,11 @@ send_file() {
 
 recv_file() {
 	folder_path="$(
-		osascript <<-EOF 2>/dev/null
+		/usr/bin/osascript <<-'EOF' 2>/dev/null
 			tell application "iTerm2"
 				activate
 				set folderPath to (choose folder with prompt "Select a folder to receive file")
-				do shell script "echo " & (quoted form of POSIX path of folderPath as Unicode text) & " | sed 's|:/$|/|'"
+				return POSIX path of folderPath
 			end tell
 		EOF
 	)"
@@ -107,8 +115,8 @@ recv_file() {
 			exit 1
 		fi
 
-		if rz -b -B 4096 -e -E 2>/dev/null ; then
-			cd - || true
+		if rz --restricted --protect -b -B 4096 -e 2>/dev/null ; then
+			cd - >/dev/null || true
 
 			alert "File saved to local folder: $folder_path" "$RECEIVE_DIALOG_TITLE" "note"
 
@@ -126,7 +134,7 @@ recv_file() {
 
 action=${1:-"noop"}
 if [ "$action" = "send" ] ; then
-	if ! command -v sz 2>/dev/null ; then
+	if ! command -v sz >/dev/null 2>&1 ; then
 		cancel_zmodem
 
 		alert "Command not found: sz"
@@ -137,7 +145,7 @@ if [ "$action" = "send" ] ; then
 
 	send_file
 elif [ "$action" = "recv" ] ; then
-	if ! command -v rz 2>/dev/null ; then
+	if ! command -v rz >/dev/null 2>&1 ; then
 		cancel_zmodem
 
 		alert "Command not found: rz"
